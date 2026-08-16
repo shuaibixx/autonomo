@@ -3,8 +3,10 @@
 // RapidAPI billing: it charges the customer and forwards requests with
 // X-RapidAPI-Proxy-Secret + X-RapidAPI-User; set RAPIDAPI_SECRET to enable.
 import { config } from './config.mjs';
+import { services } from './services.mjs';
 
 export function buildOpenApiSpec() {
+  const serviceIds = Object.keys(services);
   const paths = {
     '/services': {
       get: {
@@ -25,7 +27,7 @@ export function buildOpenApiSpec() {
                 type: 'object',
                 required: ['service'],
                 properties: {
-                  service: { type: 'string', enum: ['csv:clean', 'json:transform', 'text:summarize', 'text:translate'] },
+                  service: { type: 'string', enum: serviceIds },
                   payload: { type: 'object', description: 'Service-specific input (see landing pages)' },
                   email: { type: 'string', description: 'Optional: receive the result by email' },
                   webhook: { type: 'string', description: 'Optional: POST result to this URL' },

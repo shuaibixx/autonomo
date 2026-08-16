@@ -18,6 +18,21 @@ import { storefrontHtml } from './webui.mjs';
 const filesDir = path.join(config.dataDir, 'files');
 fs.mkdirSync(filesDir, { recursive: true });
 
+// Static files served at site root: Google/Bing/Baidu verification files,
+// robots.txt, favicon, etc. Put them in the `public/` folder.
+const publicDir = path.join(config.dataDir, '..', 'public');
+fs.mkdirSync(publicDir, { recursive: true });
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
 const queue = [];
 let running = 0;
 const CONCURRENCY = 1;
@@ -185,6 +200,19 @@ export function startServer() {
         const scheme = req.headers['x-forwarded-proto'] || 'http';
         res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });
         return res.end(sitemapXml(`${scheme}://${host}`));
+      }
+      if (req.method === 'GET') {
+        // static files from public/ (verification files, robots.txt, ...)
+        const rel = p === '/' ? '/index.html' : p;
+        const safe = path.normalize(rel).replace(/^(\.\.[/\\])+/, '');
+        const fp = path.join(publicDir, safe);
+        if (fp.startsWith(publicDir) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+          res.writeHead(200, {
+            'Content-Type': MIME[path.extname(fp).toLowerCase()] || 'application/octet-stream',
+            'Content-Length': fs.statSync(fp).size,
+          });
+          return fs.createReadStream(fp).pipe(res);
+        }
       }
       if (p === '/jobs' && req.method === 'POST') {
         const { raw, json } = await readBody(req);

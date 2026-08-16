@@ -195,7 +195,7 @@ export function startServer() {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(seoPageHtml(page));
       }
-      if (p === '/sitemap.xml' && req.method === 'GET') {
+      if (p === '/sitemap.xml' && (req.method === 'GET' || req.method === 'HEAD')) {
         const host = req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${config.port}`;
         const scheme = req.headers['x-forwarded-proto'] || 'http';
         res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });

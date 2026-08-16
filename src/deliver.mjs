@@ -3,13 +3,13 @@
 import tls from 'node:tls';
 import { config } from './config.mjs';
 
-export async function deliverEmail(to, subject, text) {
+export async function deliverEmail(to, subject, text, attachments = []) {
   const d = config.delivery;
   if (!to) return { method: 'api', status: 'stored' };
   if (!d.smtpHost) {
     return { method: 'api', status: 'stored', note: 'SMTP not configured; result available via API' };
   }
-  const message = buildMime(d.mailFrom, to, subject, text);
+  const message = buildMime(d.mailFrom, to, subject, text, attachments);
   try {
     await smtpSend(d.smtpHost, d.smtpPort, d.smtpUser, d.smtpPass, d.mailFrom, to, message);
     return { method: 'email', status: 'sent' };
@@ -72,16 +72,32 @@ function smtpSend(host, port, user, pass, from, to, message) {
   });
 }
 
-function buildMime(from, to, subject, text) {
-  const headers = [
+function buildMime(from, to, subject, text, attachments = []) {
+  const boundary = '----autonomo_' + Date.now().toString(36);
+  const parts = [];
+  parts.push(
     `From: ${from}`,
     `To: ${to}`,
     `Subject: =?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`,
     'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
     'Content-Type: text/plain; charset=utf-8',
     'Content-Transfer-Encoding: base64',
     '',
     Buffer.from(text, 'utf8').toString('base64'),
-  ].join('\r\n');
-  return headers;
+  );
+  for (const att of attachments) {
+    parts.push(
+      `--${boundary}`,
+      `Content-Type: ${att.contentType || 'application/octet-stream'}; name="${att.filename}"`,
+      'Content-Disposition: attachment; filename="' + att.filename + '"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from(att.content).toString('base64'),
+    );
+  }
+  parts.push(`--${boundary}--`);
+  return parts.join('\r\n');
 }

@@ -61,6 +61,7 @@ export const ledger = {
     return db.jobs[id];
   },
   getJob(id) { return db.jobs[id] || null; },
+  listJobs() { return Object.values(db.jobs); },
   entries() { return db.entries; },
   updateJob(id, patch) {
     Object.assign(db.jobs[id], patch, { updatedAt: new Date().toISOString() });

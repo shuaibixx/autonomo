@@ -3,6 +3,14 @@
 import { config } from './config.mjs';
 import { ledger } from './ledger.mjs';
 
+// Server registers a hook here: after credits land (Stripe webhook or mock
+// top-up), jobs that were waiting for payment run automatically.
+let creditsAddedHook = null;
+export function setCreditsAddedHook(fn) { creditsAddedHook = fn; }
+export function notifyCreditsAdded(accountId) {
+  if (creditsAddedHook) creditsAddedHook(accountId);
+}
+
 export async function createCheckout(accountId, credits) {
   if (config.mockMode) {
     return { mock: true, message: 'Mock mode: POST /checkout already credited the account.' };
@@ -35,6 +43,7 @@ export async function handleStripeWebhook(rawBody, signature) {
     const credits = Number(s.metadata?.credits || 0);
     if (credits > 0) {
       await ledger.addCredits(s.metadata.accountId, credits, 'stripe ' + s.id);
+      notifyCreditsAdded(s.metadata.accountId);
     }
   }
   return { received: event.type };

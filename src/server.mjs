@@ -1,17 +1,22 @@
-// HTTP API + job runner: the autonomous loop (accept -> guard -> fulfill ->
-// settle -> deliver). Prepaid credits are reserved before any spend, so a
-// decline/refund path always returns the customer's money untouched.
+// HTTP API + job runner + storefront. The autonomous loop:
+// upload -> (pay if needed) -> guard -> fulfill -> deliver (API/email/webhook).
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from './config.mjs';
 import { ledger } from './ledger.mjs';
 import { services, listServices } from './services.mjs';
 import { check } from './guard.mjs';
 import * as llm from './llm.mjs';
 import { deliverEmail, deliverWebhook } from './deliver.mjs';
-import { createCheckout, handleStripeWebhook } from './billing.mjs';
+import { createCheckout, handleStripeWebhook, setCreditsAddedHook } from './billing.mjs';
 import { scan } from './radar.mjs';
 import { landingHtml } from './seo.mjs';
 import { buildOpenApiSpec } from './openapi.mjs';
+import { storefrontHtml } from './webui.mjs';
+
+const filesDir = path.join(config.dataDir, 'files');
+fs.mkdirSync(filesDir, { recursive: true });
 
 const queue = [];
 let running = 0;
@@ -25,6 +30,20 @@ async function pump() {
   }
 }
 function enqueue(id) { queue.push(id); pump(); }
+
+// After credits land (Stripe webhook / mock top-up), auto-run waiting jobs.
+async function settlePending(accountId) {
+  for (const j of ledger.listJobs()) {
+    if (j.accountId !== accountId || j.status !== 'awaiting_payment') continue;
+    const acc = ledger.getAccount(accountId);
+    if (!acc || acc.credits < j.priceUsd) continue;
+    if (ledger.reserve(accountId, j.priceUsd)) {
+      await ledger.updateJob(j.id, { status: 'queued' });
+      enqueue(j.id);
+    }
+  }
+}
+setCreditsAddedHook(settlePending);
 
 async function runJob(id) {
   const job = ledger.getJob(id);
@@ -56,6 +75,24 @@ async function runJob(id) {
     const usage = result.usage || { inTok: 0, outTok: 0, cost: 0, mock: false };
     const cost = usage.cost + config.guard.fixedCostPerJob;
     const output = String(result.output || '').slice(0, 200000);
+
+    let outputFile = null;
+    const attachments = [];
+    if (result.outputFile) {
+      const saved = `${id}_${sanitize(result.outputFile.filename)}`;
+      fs.writeFileSync(path.join(filesDir, saved), result.outputFile.buffer);
+      outputFile = {
+        filename: saved,
+        downloadName: result.outputFile.filename,
+        contentType: result.outputFile.contentType,
+      };
+      attachments.push({
+        filename: result.outputFile.filename,
+        content: result.outputFile.buffer,
+        contentType: result.outputFile.contentType,
+      });
+    }
+
     await ledger.updateJob(id, {
       status: 'done',
       output,
@@ -63,16 +100,33 @@ async function runJob(id) {
       usage: { inTok: usage.inTok, outTok: usage.outTok, mock: usage.mock },
       costUsd: round4(cost),
       profitUsd: round4(job.priceUsd - cost),
+      outputFile,
     });
     ledger.entry({ type: 'revenue', account: job.accountId, usd: job.priceUsd, note: id });
     ledger.entry({ type: 'cost', account: job.accountId, usd: cost, note: id });
-    await deliverEmail(job.email, `Autonomo: job ${id} completed`, `Your job completed.\n\nService: ${svc.name}\nResult:\n\n${output.slice(0, 8000)}`);
-    await deliverWebhook(job.webhook, { jobId: id, status: 'done', output });
+    await deliverEmail(
+      job.email,
+      `Autonomo: job ${id} completed`,
+      `Your job completed.\n\nService: ${svc.name}\nResult: ${output.slice(0, 4000)}\n\n` +
+        (outputFile ? `Download: ${publicBase()}/jobs/${id}/file` : ''),
+      attachments,
+    );
+    await deliverWebhook(job.webhook, {
+      jobId: id, status: 'done', output,
+      fileUrl: outputFile ? `${publicBase()}/jobs/${id}/file` : null,
+    });
   } catch (e) {
     await ledger.updateJob(id, { status: 'failed', error: String(e?.message || e) });
     await ledger.release(job.accountId, job.priceUsd);
     ledger.entry({ type: 'refund', account: job.accountId, usd: job.priceUsd, note: id + ' error' });
   }
+}
+
+let publicBase = () => `http://127.0.0.1:${config.port}`;
+export function setPublicBase(fn) { publicBase = fn; }
+
+function sanitize(name) {
+  return String(name).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120);
 }
 
 function send(res, code, obj) {
@@ -92,8 +146,7 @@ function safeJson(s) { try { return JSON.parse(s); } catch { return {}; } }
 function adminOk(req) {
   const token = process.env.ADMIN_TOKEN;
   if (!token) return true;
-  const auth = req.headers['x-admin-token'];
-  return auth === token;
+  return req.headers['x-admin-token'] === token;
 }
 
 export function startServer() {
@@ -112,12 +165,8 @@ export function startServer() {
         return res.end(JSON.stringify(buildOpenApiSpec(), null, 2));
       }
       if (p === '/' && req.method === 'GET') {
-        const links = Object.values(services)
-          .map(s => `<li><a href="/landing/${s.id}">${s.name} — $${s.priceUsd.toFixed(2)}/job</a></li>`)
-          .join('\n');
-        const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Autonomo — automated data-processing micro-services</title></head><body style="font-family:system-ui;max-width:720px;margin:40px auto;line-height:1.7"><h1>Autonomo</h1><p>Automated micro-services. One flat price per job. Prepaid credits. No humans.</p><ul>${links}</ul><p><a href="/openapi.json">OpenAPI docs</a> &middot; <a href="/services">JSON catalog</a></p></body></html>`;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        return res.end(html);
+        return res.end(storefrontHtml(config.mockMode));
       }
       if (p.startsWith('/landing/') && req.method === 'GET') {
         const svc = services[p.slice(9)];
@@ -126,38 +175,69 @@ export function startServer() {
         return res.end(landingHtml(svc));
       }
       if (p === '/jobs' && req.method === 'POST') {
-        const { json } = await readBody(req);
+        const { raw, json } = await readBody(req);
+        if (raw.length > 16 * 1024 * 1024) return send(res, 413, { error: 'body too large (max 16 MB)' });
         const svc = services[json.service];
         if (!svc) return send(res, 400, { error: 'unknown service', services: listServices().map(s => s.id) });
-        // RapidAPI channel: platform already charged the customer, so skip the
-        // internal credit ledger and attribute the job to the platform user.
         const viaRapidApi = config.rapidapi.secret &&
           req.headers['x-rapidapi-proxy-secret'] === config.rapidapi.secret;
         const accountId = viaRapidApi
           ? String(req.headers['x-rapidapi-user'] || 'rapidapi-user')
           : String(json.accountId || 'anon');
-        if (!viaRapidApi) {
-          const acc = ledger.ensureAccount(accountId);
-          if (acc.credits < svc.priceUsd) return send(res, 402, { error: 'insufficient credits', credits: acc.credits, priceUsd: svc.priceUsd });
-          if (!ledger.reserve(accountId, svc.priceUsd)) return send(res, 402, { error: 'reservation failed' });
-        } else {
-          ledger.ensureAccount(accountId);
-        }
-        const job = ledger.createJob({
+        const jobCommon = {
           accountId, service: svc.id, priceUsd: svc.priceUsd,
           payload: json.payload || {},
           email: json.email || null,
           webhook: json.webhook || null,
           channel: viaRapidApi ? 'rapidapi' : 'direct',
-        });
+        };
+        if (!viaRapidApi) {
+          const acc = ledger.ensureAccount(accountId);
+          if (acc.credits < svc.priceUsd) {
+            const job = ledger.createJob({ ...jobCommon, status: 'awaiting_payment' });
+            let checkout = null;
+            if (!config.mockMode) {
+              checkout = await createCheckout(accountId, Math.max(1, Math.ceil(svc.priceUsd)));
+            }
+            return send(res, 402, {
+              jobId: job.id,
+              status: 'awaiting_payment',
+              priceUsd: svc.priceUsd,
+              hint: 'After payment the job runs automatically.',
+              checkout: checkout || { mock: true, note: 'mock mode: POST /checkout with this accountId to credit and auto-run' },
+            });
+          }
+          if (!ledger.reserve(accountId, svc.priceUsd)) return send(res, 402, { error: 'reservation failed' });
+        } else {
+          ledger.ensureAccount(accountId);
+        }
+        const job = ledger.createJob({ ...jobCommon, status: 'queued' });
         enqueue(job.id);
-        return send(res, 202, { jobId: job.id, status: job.status, priceUsd: job.priceUsd });
+        return send(res, 202, { jobId: job.id, status: 'queued', priceUsd: job.priceUsd });
       }
       if (p.startsWith('/jobs/') && req.method === 'GET') {
-        const job = ledger.getJob(p.slice(6));
+        const id = p.slice(6);
+        if (id === '') return send(res, 400, { error: 'missing job id' });
+        if (id.endsWith('/file')) {
+          const job = ledger.getJob(id.slice(0, -5));
+          if (!job || !job.outputFile) return send(res, 404, { error: 'no file for this job' });
+          const fp = path.join(filesDir, job.outputFile.filename);
+          if (!fs.existsSync(fp)) return send(res, 404, { error: 'file missing' });
+          res.writeHead(200, {
+            'Content-Type': job.outputFile.contentType,
+            'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(job.outputFile.downloadName)}`,
+            'Content-Length': fs.statSync(fp).size,
+          });
+          return fs.createReadStream(fp).pipe(res);
+        }
+        const job = ledger.getJob(id);
         if (!job) return send(res, 404, { error: 'not found' });
-        const view = { id: job.id, status: job.status, service: job.service, priceUsd: job.priceUsd, createdAt: job.createdAt, error: job.error, meta: job.meta, output: job.output || null };
-        return send(res, 200, view);
+        return send(res, 200, {
+          id: job.id, status: job.status, service: job.service, priceUsd: job.priceUsd,
+          createdAt: job.createdAt, error: job.error, meta: job.meta,
+          output: job.output || null,
+          fileUrl: job.outputFile ? `/jobs/${id}/file` : null,
+        });
       }
       if (p === '/checkout' && req.method === 'POST') {
         const { json } = await readBody(req);
@@ -166,6 +246,7 @@ export function startServer() {
         if (credits <= 0) return send(res, 400, { error: 'credits must be > 0' });
         if (config.mockMode) {
           await ledger.addCredits(accountId, credits, 'mock topup');
+          await settlePending(accountId);
           return send(res, 200, { mock: true, credits: ledger.getAccount(accountId).credits });
         }
         const out = await createCheckout(accountId, credits);
@@ -180,8 +261,10 @@ export function startServer() {
         if (!adminOk(req)) return send(res, 401, { error: 'admin token required' });
         if (!config.mockMode) return send(res, 400, { error: 'use Stripe checkout in live mode' });
         const { json } = await readBody(req);
-        await ledger.addCredits(String(json.accountId || 'anon'), Number(json.credits || 0), 'admin topup');
-        return send(res, 200, { account: ledger.getAccount(String(json.accountId || 'anon')) });
+        const accountId = String(json.accountId || 'anon');
+        await ledger.addCredits(accountId, Number(json.credits || 0), 'admin topup');
+        await settlePending(accountId);
+        return send(res, 200, { account: ledger.getAccount(accountId) });
       }
       if (p === '/admin/ledger' && req.method === 'GET') {
         if (!adminOk(req)) return send(res, 401, { error: 'admin token required' });

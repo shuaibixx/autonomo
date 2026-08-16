@@ -90,6 +90,68 @@ export const services = {
       return { ok: true, output: r.text, usage: { inTok: r.inTok, outTok: r.outTok, cost: r.cost, mock: r.mock } };
     },
   },
+
+  'pdf:toexcel': {
+    id: 'pdf:toexcel',
+    name: 'PDF 转 Excel 表格',
+    kind: 'llm',
+    priceUsd: 1.0,
+    maxTokens: 6000,
+    estInputText: 'x'.repeat(15000),
+    description: 'Extract tables from a text-based PDF and deliver a real .xlsx file. (Scanned/image PDFs not supported yet.)',
+    async handler(payload, llm) {
+      const b64 = payload.fileBase64;
+      const filename = String(payload.filename || 'document.pdf');
+      if (!b64) return { ok: false, error: 'payload.fileBase64 required (PDF as base64)' };
+      if (!/^[A-Za-z0-9+/=\s]+$/.test(b64.slice(0, 1000))) return { ok: false, error: 'fileBase64 is not valid base64' };
+      let buf;
+      try { buf = Buffer.from(b64, 'base64'); } catch { return { ok: false, error: 'invalid base64 data' }; }
+      if (buf.length > 10 * 1024 * 1024) return { ok: false, error: 'file too large (max 10 MB)' };
+
+      const pdfMod = await import('pdf-parse');
+      const pdfParse = pdfMod.default || pdfMod;
+      let text = '';
+      try {
+        const data = await pdfParse(buf);
+        text = String(data.text || '');
+      } catch (e) {
+        return { ok: false, error: 'PDF 解析失败（扫描件/图片型 PDF 暂不支持）: ' + String(e?.message || e).slice(0, 120) };
+      }
+      if (!text.trim()) return { ok: false, error: 'no extractable text in this PDF (is it a scanned image?)' };
+
+      const capped = text.slice(0, 15000);
+      const r = await llm.complete({
+        system: 'You convert extracted PDF text into a spreadsheet table. Output ONLY a JSON object {"rows":[["cell","cell",...],...]}. Infer the table structure; if the text is not tabular, put each line in a single-column row. Keep numbers numeric.',
+        prompt: capped,
+        maxTokens: 6000,
+        json: true,
+      });
+      let rows;
+      try { rows = JSON.parse(r.text).rows || []; } catch {
+        rows = capped.split(/\r?\n/).filter(l => l.trim()).map(l => [l.trim()]);
+      }
+      if (!Array.isArray(rows) || !rows.length) rows = [['(no table detected)']];
+
+      const xlMod = await import('exceljs');
+      const ExcelJS = xlMod.default || xlMod;
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Sheet1');
+      ws.addRows(rows);
+      const outBuf = await wb.xlsx.writeBuffer();
+
+      return {
+        ok: true,
+        output: `PDF converted: ${rows.length} rows x ${(rows[0] || []).length} columns. Download the .xlsx below.`,
+        outputFile: {
+          buffer: Buffer.from(outBuf),
+          filename: filename.replace(/\.pdf$/i, '') + '.xlsx',
+          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        },
+        usage: { inTok: r.inTok, outTok: r.outTok, cost: r.cost, mock: r.mock },
+        meta: { chars: text.length },
+      };
+    },
+  },
 };
 
 export function listServices() {

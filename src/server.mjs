@@ -291,8 +291,8 @@ export function startServer() {
     }
   });
 
-  server.listen(config.port, '127.0.0.1', () => {
-    console.log(`[autonomo] listening on http://127.0.0.1:${config.port} (mode: ${config.mockMode ? 'mock' : 'live'})`);
+  server.listen(config.port, config.host, () => {
+    console.log(`[autonomo] listening on http://${config.host}:${config.port} (mode: ${config.mockMode ? 'mock' : 'live'})`);
   });
   return server;
 }

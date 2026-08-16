@@ -6,8 +6,6 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
-      - key: PORT
-        value: 8787
       - key: LLM_API_KEY
         sync: false            # fill in the Render dashboard (secret)
       - key: STRIPE_SECRET_KEY

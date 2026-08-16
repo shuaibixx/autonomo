@@ -23,6 +23,8 @@ const num = (k, d) => {
 
 export const config = {
   port: num('PORT', 8787),
+  // Render/Railway/Fly inject PORT; their proxies can only reach 0.0.0.0.
+  host: process.env.HOST || '0.0.0.0',
   dataDir: path.join(root, 'data'),
   llm: {
     baseUrl: process.env.LLM_BASE_URL || 'https://api.deepseek.com',

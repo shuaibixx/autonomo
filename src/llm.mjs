@@ -48,3 +48,40 @@ function mockComplete(prompt, maxTokens) {
   const outTok = Math.ceil(text.length / 4) || 4;
   return { text: `[mock] ${text}`, inTok: Math.ceil(prompt.length / 4), outTok, cost: 0, mock: true };
 }
+
+// Vision completion (OpenAI-compatible chat/completions with image_url).
+export async function completeVision({ imageBase64, mimeType = 'image/jpeg', prompt, maxTokens = 1500, json = true }) {
+  const v = config.vision;
+  if (!v.apiKey) {
+    return { text: '', inTok: 0, outTok: 0, cost: 0, mock: true };
+  }
+  const body = {
+    model: v.model,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+      ],
+    }],
+    max_tokens: maxTokens,
+    temperature: 0.1,
+  };
+  if (json) body.response_format = { type: 'json_object' };
+
+  const res = await fetch(v.baseUrl.replace(/\/$/, '') + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${v.apiKey}` },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`Vision HTTP ${res.status}: ${text.slice(0, 300)}`);
+  }
+  const data = await res.json();
+  const usage = data.usage || {};
+  const inTok = usage.prompt_tokens || 0;
+  const outTok = usage.completion_tokens || 0;
+  const cost = (inTok / 1e6) * v.priceInPerM + (outTok / 1e6) * v.priceOutPerM;
+  return { text: data.choices?.[0]?.message?.content || '', inTok, outTok, cost, mock: false };
+}

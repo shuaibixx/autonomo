@@ -11,7 +11,7 @@ import * as llm from './llm.mjs';
 import { deliverEmail, deliverWebhook } from './deliver.mjs';
 import { createCheckout, handleStripeWebhook, setCreditsAddedHook } from './billing.mjs';
 import { scan } from './radar.mjs';
-import { landingHtml } from './seo.mjs';
+import { landingHtml, seoPages, seoPageHtml, sitemapXml } from './seo.mjs';
 import { buildOpenApiSpec } from './openapi.mjs';
 import { storefrontHtml } from './webui.mjs';
 
@@ -173,6 +173,18 @@ export function startServer() {
         if (!svc) return send(res, 404, { error: 'not found' });
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         return res.end(landingHtml(svc));
+      }
+      if (p.startsWith('/s/') && req.method === 'GET') {
+        const page = seoPages.find(x => x.slug === p.slice(3));
+        if (!page) return send(res, 404, { error: 'not found' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(seoPageHtml(page));
+      }
+      if (p === '/sitemap.xml' && req.method === 'GET') {
+        const host = req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${config.port}`;
+        const scheme = req.headers['x-forwarded-proto'] || 'http';
+        res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });
+        return res.end(sitemapXml(`${scheme}://${host}`));
       }
       if (p === '/jobs' && req.method === 'POST') {
         const { raw, json } = await readBody(req);

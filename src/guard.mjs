@@ -22,7 +22,7 @@ export function costOfTokens(inTokens, outTokens) {
 
 export function worstCaseCostUsd(service) {
   const inTok = estimateTokens(service.estInputText || '') + 256;
-  return costOfTokens(inTok, service.maxTokens);
+  return costOfTokens(inTok, service.maxTokens) + (service.visionCostEst || 0);
 }
 
 export function floorPriceUsd(service) {

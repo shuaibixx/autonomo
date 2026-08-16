@@ -31,6 +31,13 @@ export const config = {
     priceInPerM: num('LLM_PRICE_IN_PER_M', 0.27),
     priceOutPerM: num('LLM_PRICE_OUT_PER_M', 1.1),
   },
+  vision: {
+    baseUrl: process.env.VISION_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apiKey: process.env.VISION_API_KEY || '',
+    model: process.env.VISION_MODEL || 'qwen-vl-plus',
+    priceInPerM: num('VISION_PRICE_IN_PER_M', 1.5),
+    priceOutPerM: num('VISION_PRICE_OUT_PER_M', 5.0),
+  },
   guard: {
     targetMargin: num('TARGET_MARGIN', 0.6),
     fixedCostPerJob: num('FIXED_COST_PER_JOB', 0.001),

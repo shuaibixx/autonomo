@@ -1,0 +1,17 @@
+{
+  "name": "autonomo",
+  "version": "0.1.0",
+  "description": "Autonomous micro-service factory: demand radar -> guarded fulfillment -> prepaid billing -> delivery. Unit economics guaranteed non-negative per job.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node src/index.mjs",
+    "dev": "node --watch src/index.mjs"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "dependencies": {
+    "stripe": "^16.0.0"
+  }
+}

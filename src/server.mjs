@@ -9,7 +9,7 @@ import { services, listServices } from './services.mjs';
 import { check } from './guard.mjs';
 import * as llm from './llm.mjs';
 import { deliverEmail, deliverWebhook } from './deliver.mjs';
-import { createCheckout, handleStripeWebhook, setCreditsAddedHook } from './billing.mjs';
+import { createCheckout, handleStripeWebhook, setCreditsAddedHook, alipayEnabled, createAlipayCheckout, handleAlipayNotify } from './billing.mjs';
 import { scan } from './radar.mjs';
 import { landingHtml, seoPages, seoPageHtml, sitemapXml } from './seo.mjs';
 import { buildOpenApiSpec } from './openapi.mjs';
@@ -154,7 +154,16 @@ async function readBody(req) {
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const raw = Buffer.concat(chunks);
-  return { raw, json: raw.length ? safeJson(raw.toString('utf8')) : {} };
+  const text = raw.toString('utf8');
+  const ct = (req.headers['content-type'] || '').toLowerCase();
+  let json = {}, form = null;
+  if (ct.includes('application/x-www-form-urlencoded')) {
+    form = Object.fromEntries(new URLSearchParams(text));
+    json = form;
+  } else {
+    json = raw.length ? safeJson(text) : {};
+  }
+  return { raw, json, form };
 }
 function safeJson(s) { try { return JSON.parse(s); } catch { return {}; } }
 
@@ -289,8 +298,18 @@ export function startServer() {
           await settlePending(accountId);
           return send(res, 200, { mock: true, credits: ledger.getAccount(accountId).credits });
         }
+        if (alipayEnabled()) {
+          const out = await createAlipayCheckout(accountId, credits);
+          return send(res, 200, { url: out.url, channel: 'alipay' });
+        }
         const out = await createCheckout(accountId, credits);
         return send(res, 200, out);
+      }
+      if (p === '/alipay/notify' && req.method === 'POST') {
+        const { form } = await readBody(req);
+        const out = await handleAlipayNotify(form || {});
+        if (!out.ok) return send(res, 200, 'failure');
+        return send(res, 200, 'success');
       }
       if (p === '/webhooks/stripe' && req.method === 'POST') {
         const { raw } = await readBody(req);

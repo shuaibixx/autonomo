@@ -49,6 +49,13 @@ export const config = {
     stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
     creditPriceUsd: num('STRIPE_PRICE_PER_CREDIT_USD', 0.02),
   },
+  alipay: {
+    appId: process.env.ALIPAY_APP_ID || '',
+    privateKey: process.env.ALIPAY_PRIVATE_KEY || '',
+    publicKey: process.env.ALIPAY_PUBLIC_KEY || '',
+    gateway: process.env.ALIPAY_GATEWAY || 'https://openapi.alipay.com/gateway.do',
+    notifyUrl: process.env.ALIPAY_NOTIFY_URL || '',
+  },
   delivery: {
     smtpHost: process.env.SMTP_HOST || '',
     smtpPort: num('SMTP_PORT', 465),
